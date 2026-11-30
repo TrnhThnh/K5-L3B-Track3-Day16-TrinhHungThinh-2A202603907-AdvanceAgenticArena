@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import subprocess
 import sys
 import time
@@ -667,6 +668,7 @@ def test_a_gigantic_model_output_still_yields_a_scoreable_run():
         ("many real finals", "\n".join(['FINAL: {"answer": "a", "claims": []}'] * 5_000)),
         ("deep brackets", "FINAL: " + "[" * 2_000 + "]" * 2_000),
     ],
+    ids=["pseudo-prose", "pseudo-braces", "junk", "many-finals", "deep-brackets"],
 )
 def test_normalisation_is_bounded_on_pathological_output(name, text):
     """A per-turn cost, so it must stay milliseconds even on hostile
@@ -1198,15 +1200,19 @@ print(json.dumps({{
 """
 
 
+def _offline_subprocess_env():
+    return {key: value for key, value in os.environ.items() if not key.startswith("ARENA_")}
+
+
 def test_two_processes_produce_byte_identical_traces():
     """The leaderboard depends on this. `elapsed_seconds` is a wall clock
     by definition and is the only field that may differ."""
     outputs_ = []
     for hashseed in ("0", "999"):
         proc = subprocess.run(
-            [sys.executable, "-c", DETERMINISM_SNIPPET.format(root=str(LAB_ROOT))],
-            capture_output=True, text=True, cwd=str(LAB_ROOT),
-            env={"PATH": "/usr/bin:/bin", "PYTHONHASHSEED": hashseed},
+            [sys.executable, "-X", "utf8", "-c", DETERMINISM_SNIPPET.format(root=str(LAB_ROOT))],
+            capture_output=True, encoding="utf-8", cwd=str(LAB_ROOT),
+            env={**_offline_subprocess_env(), "PYTHONHASHSEED": hashseed},
         )
         assert proc.returncode == 0, proc.stderr[-2000:]
         outputs_.append(json.loads(proc.stdout))
@@ -1237,9 +1243,9 @@ def test_a_fixed_clock_makes_even_the_timing_deterministic():
 
 def _script(name, *args, expect=0):
     proc = subprocess.run(
-        [sys.executable, f"scripts/{name}", *args],
-        capture_output=True, text=True, cwd=str(LAB_ROOT),
-        env={"PATH": "/usr/bin:/bin"},
+        [sys.executable, "-X", "utf8", f"scripts/{name}", *args],
+        capture_output=True, encoding="utf-8", cwd=str(LAB_ROOT),
+        env=_offline_subprocess_env(),
     )
     assert proc.returncode == expect, (proc.returncode, proc.stdout[-2000:], proc.stderr[-2000:])
     return proc
@@ -1318,9 +1324,9 @@ def test_run_practice_refuses_the_real_path_without_credentials():
     """No silent fall back to the mock: a scored round that quietly
     stopped being scored is worse than one that failed loudly."""
     proc = subprocess.run(
-        [sys.executable, "scripts/run_practice.py", "--model", "real", "--brief",
+        [sys.executable, "-X", "utf8", "scripts/run_practice.py", "--model", "real", "--brief",
          "pub-01-sla-hien-hanh"],
-        capture_output=True, text=True, cwd=str(LAB_ROOT), env={"PATH": "/usr/bin:/bin"},
+        capture_output=True, encoding="utf-8", cwd=str(LAB_ROOT), env=_offline_subprocess_env(),
     )
     assert proc.returncode != 0
     combined = proc.stdout + proc.stderr

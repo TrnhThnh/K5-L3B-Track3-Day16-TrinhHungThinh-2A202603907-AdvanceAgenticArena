@@ -535,8 +535,8 @@ def check_determinism():
     outputs = []
     for hashseed in ("0", "12345"):
         proc = subprocess.run(
-            [sys.executable, "-c", DETERMINISM_SNIPPET.format(root=str(LAB_ROOT))],
-            capture_output=True, text=True, cwd=str(LAB_ROOT),
+            [sys.executable, "-X", "utf8", "-c", DETERMINISM_SNIPPET.format(root=str(LAB_ROOT))],
+            capture_output=True, encoding="utf-8", cwd=str(LAB_ROOT),
             env={**_clean_env(), "PYTHONHASHSEED": hashseed},
         )
         if proc.returncode != 0:
@@ -585,9 +585,9 @@ def check_no_network():
 def check_run_practice():
     out = LAB_ROOT / "runs" / "verify-practice.json"
     proc = subprocess.run(
-        [sys.executable, "scripts/run_practice.py", "--quiet", "--brief",
+        [sys.executable, "-X", "utf8", "scripts/run_practice.py", "--quiet", "--brief",
          "pub-01-sla-hien-hanh", "--out", str(out)],
-        capture_output=True, text=True, cwd=str(LAB_ROOT), env=_clean_env(),
+        capture_output=True, encoding="utf-8", cwd=str(LAB_ROOT), env=_clean_env(),
     )
     if proc.returncode != 0:
         return False, f"thoát {proc.returncode}: {proc.stderr.strip()[-300:]}"
@@ -605,9 +605,9 @@ def check_leaderboard():
     if not entry.exists():
         return False, "chưa có file điểm (mục 18 phải chạy trước)"
     proc = subprocess.run(
-        [sys.executable, "scripts/leaderboard.py", str(entry), "--json",
+        [sys.executable, "-X", "utf8", "scripts/leaderboard.py", str(entry), "--json",
          "--baseline-total", "10"],
-        capture_output=True, text=True, cwd=str(LAB_ROOT), env=_clean_env(),
+        capture_output=True, encoding="utf-8", cwd=str(LAB_ROOT), env=_clean_env(),
     )
     if proc.returncode != 0:
         return False, f"thoát {proc.returncode}: {proc.stderr.strip()[-300:]}"
@@ -666,8 +666,8 @@ def check_student_layers():
 
 def check_pytest():
     proc = subprocess.run(
-        [sys.executable, "-m", "pytest", "-q"],
-        capture_output=True, text=True, cwd=str(LAB_ROOT), env=_clean_env(),
+        [sys.executable, "-X", "utf8", "-m", "pytest", "-q"],
+        capture_output=True, encoding="utf-8", cwd=str(LAB_ROOT), env=_clean_env(),
     )
     tail = proc.stdout.strip().splitlines()[-1] if proc.stdout.strip() else ""
     if proc.returncode != 0:
@@ -719,4 +719,6 @@ def main(argv=None) -> int:
 
 
 if __name__ == "__main__":
+    sys.stdout.reconfigure(encoding="utf-8")
+    sys.stderr.reconfigure(encoding="utf-8")
     raise SystemExit(main())
