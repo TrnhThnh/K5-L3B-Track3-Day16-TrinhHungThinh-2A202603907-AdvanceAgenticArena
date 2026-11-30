@@ -59,25 +59,52 @@ Xem `harness/middleware.py` để biết thứ tự các hook.
 
 from __future__ import annotations
 
+from harness.layers.injection_guard import sanitize_observation
 from harness.middleware import Middleware
 
 
+def observed_sources(ctx):
+    """Index source lines from full observations, including sanitized fetches."""
+    observations = set(ctx.observations)
+    sources = {}
+    if ctx.corpus is not None:
+        for doc in ctx.corpus.docs:
+            clean_body = sanitize_observation(doc.body)
+            if doc.body and (doc.body in observations or clean_body in observations):
+                clean_lines = set(clean_body.splitlines())
+                sources[doc.doc_id] = [line for line in doc.body.splitlines() if line in clean_lines]
+    return sources
+
+
+def supporting_sources(text, sources):
+    return [
+        doc_id
+        for doc_id, lines in sources.items()
+        if any(text in line for line in lines)
+    ]
+
+
 class CitationChecker(Middleware):
-    """Trỏ mỗi claim về đúng tài liệu thật sự chứa câu đó."""
+    """Trỏ mỗi claim về đúng tài liệu thực sự chứa câu đó."""
 
     name = "citation_checker"
 
     def after_agent(self, ctx, report):
-        # TODO (§11): khoảng 10-25 dòng.
-        #  1. Lấy report["claims"]; bỏ qua nếu rỗng hoặc ctx.corpus là None.
-        #  2. Với mỗi claim, gọi ctx.corpus.get(claim["doc_id"]).
-        #     Nếu tài liệu tồn tại VÀ claim["text"] khớp NGUYÊN VĂN một
-        #     DÒNG trong body của nó (không phải chỉ "nằm trong body")
-        #     -> trích dẫn đã đúng, giữ nguyên claim.
-        #  3. Nếu không: tìm trong ctx.corpus.docs tài liệu đầu tiên thoả
-        #     doc.body in ctx.observed_text  và  claim["text"] khớp
-        #     nguyên văn một DÒNG của doc.body -> đó là nguồn thật.
-        #     Đổi doc_id sang nó, GIỮ NGUYÊN text.
-        #  4. Không tìm được nguồn nào -> để `critic` xử lý, đừng bịa doc_id.
-        #  5. Cập nhật report["citations"] = danh sách doc_id đã sắp xếp.
-        return report  # <- mặc định KHÔNG LÀM GÌ: agent vẫn chạy được
+        claims = report.get("claims")
+        if not isinstance(claims, list) or not claims or ctx.corpus is None:
+            return report
+
+        sources = observed_sources(ctx)
+        citations = set()
+        for claim in claims:
+            text = claim.get("text") if isinstance(claim, dict) else None
+            if not isinstance(text, str) or not text.strip():
+                continue
+            matches = supporting_sources(text, sources)
+            doc_id = claim.get("doc_id")
+            if matches and doc_id not in matches:
+                doc_id = claim["doc_id"] = matches[0]
+            if isinstance(doc_id, str) and doc_id:
+                citations.add(doc_id)
+        report["citations"] = sorted(citations)
+        return report

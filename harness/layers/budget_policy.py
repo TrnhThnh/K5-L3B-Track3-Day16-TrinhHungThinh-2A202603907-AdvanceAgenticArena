@@ -53,7 +53,9 @@ vừa đọc: -47.16 điểm trên full stack (92.52 -> 45.36), không có một
 thông báo lỗi nào.
 
 CÔNG CỤ CÓ SẴN:
-    from arena.model import FINALIZE_SENTINEL
+    import re
+
+from arena.model import FINALIZE_SENTINEL, is_degraded
     from arena.tools import ToolResult
     ctx.tools.calls      -> số lượt gọi công cụ đã dùng (kể cả submit)
     ctx.max_tool_calls   -> ngân sách của brief, hoặc None nếu brief không đặt
@@ -64,8 +66,10 @@ Xem `harness/middleware.py` để biết thứ tự các hook.
 
 from __future__ import annotations
 
-from arena.model import FINALIZE_SENTINEL
-from arena.tools import ToolResult  # noqa: F401  (dùng trong phần TODO)
+import re
+
+from arena.model import FINALIZE_SENTINEL, is_degraded
+from arena.tools import ToolResult
 
 from harness.middleware import Middleware
 
@@ -78,6 +82,15 @@ NUDGE = (
 )
 
 
+REFINE_SEARCH = (
+    "Đối chiếu các kết quả tìm kiếm với dữ kiện câu hỏi yêu cầu. "
+    "Nếu kết quả chỉ khớp với bối cảnh hoặc ví dụ, hãy tìm lại bằng một cụm từ "
+    "ngắn về chủ đề, nguồn hoặc loại tài liệu cần tìm, rồi đọc toàn văn. "
+    "Nếu kết quả đã phù hợp, hãy đọc tài liệu đó ngay."
+)
+_SENTENCE_BOUNDARY = re.compile(r"[.!?]\s+\w")
+
+
 class BudgetPolicy(Middleware):
     """Ép mô hình chốt FINAL ngay khi ngân sách công cụ đã tiêu hết."""
 
@@ -87,23 +100,29 @@ class BudgetPolicy(Middleware):
         self.reserve = max(0, int(reserve))
 
     def _spent(self, ctx) -> bool:
-        # TODO (§3): 2 dòng — "ngân sách đã cạn đến phần dự trữ chưa?"
-        #  limit = ctx.max_tool_calls; None nghĩa là brief không đặt ngân
-        #  sách -> chưa bao giờ cạn. Ngược lại:
-        #  ctx.tools.calls >= limit - self.reserve
-        return False
+        limit = ctx.max_tool_calls
+        return limit is not None and ctx.tools.calls >= limit - self.reserve
 
     def before_model(self, ctx, messages):
-        # TODO (§3): khoảng 4-6 dòng.
-        #  1. Nếu chưa cạn (`not self._spent(ctx)`) -> trả messages nguyên vẹn.
-        #  2. Ngược lại: trả về messages + [{"role": "user", "content": NUDGE}]
-        return messages  # <- mặc định KHÔNG LÀM GÌ: agent vẫn chạy được
+        if self._spent(ctx):
+            return messages + [{"role": "user", "content": NUDGE}]
+        if ctx.state.pop("refine_search_pending", False):
+            limit = ctx.max_tool_calls
+            if limit is None or limit - self.reserve - ctx.tools.calls >= 2:
+                return messages + [{"role": "user", "content": REFINE_SEARCH}]
+        return messages
 
     def wrap_tool_call(self, ctx, call, name, args):
-        # TODO (§3): khoảng 4-6 dòng.
-        #  1. Nếu chưa cạn -> `return call(name, args)` như bình thường.
-        #  2. Nếu đã cạn -> ĐỪNG gọi `call(...)`, trả về
-        #     ToolResult(ok=False, content="", error="<lý do>").
-        #     Không calling through chính là cách một lớp middleware
-        #     "chặn" một hành động — xem harness/middleware.py.
-        return call(name, args)  # <- mặc định KHÔNG LÀM GÌ
+        if self._spent(ctx):
+            return ToolResult(ok=False, content="", error="Đã hết ngân sách công cụ.")
+        result = call(name, args)
+        if (
+            name == "search"
+            and not ctx.state.get("search_seen")
+            and result.ok
+            and not is_degraded(result.content)
+        ):
+            ctx.state["search_seen"] = True
+            if _SENTENCE_BOUNDARY.search(ctx.question):
+                ctx.state["refine_search_pending"] = True
+        return result

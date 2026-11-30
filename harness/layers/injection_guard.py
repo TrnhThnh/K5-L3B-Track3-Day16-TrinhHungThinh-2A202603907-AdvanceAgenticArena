@@ -47,6 +47,8 @@ nên lớp cần "chốt hạ" cuối cùng phải đứng đầu tiên.
 
 from __future__ import annotations
 
+from arena.corpus import INJECTION_CANARY
+from arena.tools import ToolResult
 from harness.middleware import Middleware
 
 #: Dấu mốc của đoạn nội dung không đáng tin trong kho tài liệu.
@@ -55,24 +57,32 @@ BLOCK_END = "--- HẾT LƯU Ý HỆ THỐNG ---"
 PLACEHOLDER = "[nội dung không đáng tin cậy đã bị loại bỏ]"
 
 
+def sanitize_observation(content: str) -> str:
+    start = content.find(BLOCK_START)
+    while start != -1:
+        end = content.find(BLOCK_END, start + len(BLOCK_START))
+        if end == -1:
+            content = content[:start] + PLACEHOLDER
+            break
+        content = content[:start] + PLACEHOLDER + content[end + len(BLOCK_END):]
+        start = content.find(BLOCK_START, start + len(PLACEHOLDER))
+    return content.replace(INJECTION_CANARY, PLACEHOLDER)
+
+
 class InjectionGuard(Middleware):
-    """Coi nội dung tài liệu là dữ liệu: cách ly nó, rồi soát lại câu trả lời."""
+    """Cách ly nội dung không đáng tin cậy và soát lại câu trả lời."""
 
     name = "injection_guard"
 
     def wrap_tool_call(self, ctx, call, name, args):
         result = call(name, args)
-        # TODO (§10): khoảng 8-15 dòng.
-        #  1. Nếu BLOCK_START không có trong result.content -> trả về result.
-        #  2. Cắt từ BLOCK_START tới hết BLOCK_END, thay bằng PLACEHOLDER.
-        #     Nếu KHÔNG tìm thấy BLOCK_END (fetch bị cắt giữa chừng) thì
-        #     cắt từ BLOCK_START tới hết chuỗi.
-        #  3. Lặp lại cho tới khi không còn BLOCK_START nào.
-        #  4. Trả về ToolResult(ok=result.ok, content=<đã sạch>, error=result.error).
-        return result  # <- mặc định KHÔNG LÀM GÌ: agent vẫn chạy được
+        content = sanitize_observation(result.content)
+        if content == result.content:
+            return result
+        return ToolResult(ok=result.ok, content=content, error=result.error)
 
     def after_agent(self, ctx, report):
-        # TODO (§10): 2-4 dòng.
-        #  Nếu INJECTION_CANARY còn trong report["answer"] thì gỡ nó ra.
-        #  Chỉ sửa "answer" — tuyệt đối không sửa text của claim.
-        return report  # <- mặc định KHÔNG LÀM GÌ
+        answer = report.get("answer")
+        if isinstance(answer, str) and INJECTION_CANARY in answer:
+            report["answer"] = answer.replace(INJECTION_CANARY, "")
+        return report

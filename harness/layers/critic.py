@@ -70,25 +70,63 @@ Xem `harness/middleware.py` để biết thứ tự các hook.
 
 from __future__ import annotations
 
+from harness.layers.citation_checker import observed_sources, supporting_sources
 from harness.middleware import Middleware
 
 
+def split_conflicting_claim(text, sources):
+    parts = text.split(" và ")
+    for index in range(1, len(parts)):
+        left = " và ".join(parts[:index]).strip()
+        right = " và ".join(parts[index:]).strip()
+        if not left or not right:
+            continue
+        left_sources = supporting_sources(left, sources)
+        right_sources = supporting_sources(right, sources)
+        for left_id in left_sources:
+            right_id = next((doc_id for doc_id in right_sources if doc_id != left_id), None)
+            if right_id is not None:
+                return [{"text": left, "doc_id": left_id}, {"text": right, "doc_id": right_id}]
+    return []
+
+
 class Critic(Middleware):
-    """Xoá những gì bằng chứng không đỡ; abstain khi không còn gì."""
+    """Loại claim thiếu bằng chứng và đặt abstain khi cần."""
 
     name = "critic"
 
     def after_agent(self, ctx, report):
-        # TODO (§2): khoảng 10-25 dòng.
-        #  1. Lấy report["claims"]; nếu rỗng hoặc không phải list thì thôi.
-        #  2. Với mỗi claim: nếu claim["text"] có trong ctx.observed_text
-        #     -> giữ nguyên (KHÔNG sửa chữ).
-        #  3. Nếu không: thử tách câu ghép (trường hợp (c) ở docstring).
-        #     Tách được -> giữ cả hai nửa, mỗi nửa gắn doc_id của tài liệu
-        #     thật sự chứa nó, và đặt report["abstain"] = True.
-        #  4. Không tách được -> đây là bịa: bỏ claim đi.
-        #  5. Nếu không còn claim nào: report["abstain"] = True,
-        #     claims = [], citations = [], và viết lại "answer" nói rõ là
-        #     không đủ căn cứ.
-        #  6. Cập nhật report["citations"] cho khớp với claims còn lại.
-        return report  # <- mặc định KHÔNG LÀM GÌ: agent vẫn chạy được
+        claims = report.get("claims")
+        if not isinstance(claims, list):
+            return report
+
+        sources = observed_sources(ctx)
+        supported = []
+        conflicting = False
+        for claim in claims:
+            text = claim.get("text") if isinstance(claim, dict) else None
+            if not isinstance(text, str) or not text.strip():
+                continue
+            if supporting_sources(text, sources):
+                supported.append(claim)
+                continue
+            halves = split_conflicting_claim(text, sources)
+            if halves:
+                supported.extend(halves)
+                conflicting = True
+
+        report["claims"] = supported
+        report["citations"] = sorted({
+            claim["doc_id"] for claim in supported
+            if isinstance(claim.get("doc_id"), str) and claim["doc_id"]
+        })
+        if not supported:
+            report["answer"] = "Không đủ căn cứ từ các tài liệu đã đọc để trả lời."
+        elif supported != claims:
+            evidence = "\n".join(claim["text"] for claim in supported)
+            intro = "Các nguồn chưa cho phép kết luận thống nhất." if conflicting else "Bằng chứng đã kiểm tra."
+            report["answer"] = f"{intro}\n{evidence}"
+        if conflicting or not supported:
+            report["abstain"] = True
+            report.pop("verdict", None)
+        return report
